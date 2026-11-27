@@ -6,7 +6,7 @@
 // 导入前先给出预览（新建多少、更新多少、哪些有问题），确认后才写进数据。
 // 整理包里引用别的东西一律用名字，不用 id；名字对不上时会自动新建或给出提示。
 
-import { normalizeISO, cmp } from './date.js';
+import { normalizeISO, cmp, diffDays } from './date.js';
 import { extractJSON, uid, isStoryMessage, extractSummary, stripThinking } from './util.js';
 import { storyTimeline } from './segments.js';
 import { callLLM } from './llm.js';
@@ -14,7 +14,7 @@ import { clog } from './console.js';
 import { FORMS, PERIODICITY, CIRCLES, LAYERS, ROLES, REL_TYPES, REL_FREQ, setStatus, matchSeenFromChat, rerollOutlet, recordManualReading, recomputeReputation, normSide, normStrength } from './engine.js';
 
 // 以对象为元素的列表按关键字段合并：同一议题/同一文体项目，新的覆盖旧的
-import { POINT_KINDS, ADOPT, PROJECT_STAGES, normProject, normTalk, ME } from './ideas.js';
+import { POINT_KINDS, ADOPT, PROJECT_STAGES, normProject, normTalk, ME, stageFromWork } from './ideas.js';
 const KEYED = { stances: 'issue', stylePrefs: 'aspect', claims: 'issue' };
 const keyNorm = v => String(v ?? '').replace(/[\s　“”"「」《》]/g, '').toLowerCase();
 export function mergeKeyed(a, b, key) {
@@ -35,7 +35,7 @@ const enumLine = obj => Object.entries(obj).map(([k, v]) => `${k}=${typeof v ===
 export const FORMAT_SPEC = `{
   "format": "${FORMAT_ID}",
   "version": 1,
-  "storyDate": "故事当前日期 YYYY-MM-DD（聊天记录里最后的日期）",
+  "storyDate": "故事当前日期 YYYY-MM-DD（聊天记录里最后的日期；不是作品里虚构的年代，写未来/过去的作品不算）",
   "place": "故事地点，如 法国·巴黎",
   "pennames": [{ "name": "笔名", "owner": "真实作者", "publicIdentityKnown": false, "knownBy": ["知道这个笔名是谁的人"] }],
   "outlets": [{ "name": "刊物名（用中文常用译名，全文统一）", "originalName": "原文名", "periodicity": "daily", "weekday": null, "monthDays": [], "circle": "general", "tier": 3, "politics": ["政治/宗教倾向"], "real": true, "note": "" }],
@@ -52,7 +52,7 @@ export const FORMAT_SPEC = `{
   "selfImage": [{ "mode": "self", "topic": "文风与语言", "text": "主角怎么看自己（self），或在文章、序言、访谈里公开说过的话（claim）", "since": "哪天起", "penname": "针对哪个署名（可空）" }],
   "assumed": [{ "person": "主角以为谁（人物名；针对整个读者圈子时改填 circle）", "circle": "", "topic": "思想倾向", "belief": "主角以为对方觉得……", "since": "哪天起" }],
   "perceptions": [{ "person": "谁", "topic": "身份与背景", "belief": "此人对作者的一种看法（聊天里明确说出或写出的）", "kind": "inference", "date": "哪天表露的", "penname": "针对哪个署名（可空）", "evidence": "依据：原话或位置，40 字内" }],
-  "creativeProjects": [{ "title": "构想的暂名", "penname": "打算用的署名（可空）", "stage": "planning", "since": "第一次提起的日期", "themes": ["题材"], "premise": "设定与情节一句话", "question": "想探讨的核心问题", "forms": "考虑过的形式（如：2100 年医生手记 / 书信体）", "order": "写作顺序（如：等某作品写完再写）", "work": "已经写成并发表时，作品名（否则空）", "notes": "" }],
+  "creativeProjects": [{ "title": "构想的暂名", "penname": "打算用的署名（可空）", "stage": "planning", "since": "第一次提起的日期", "themes": ["题材"], "premise": "设定与情节一句话", "question": "想探讨的核心问题", "forms": "考虑过的形式（如：2100 年医生手记 / 书信体）", "order": "写作顺序（如：等某作品写完再写）", "work": "已投稿或已发表时，对应的作品名（否则空）", "notes": "" }],
   "ideaDiscussions": [{ "project": "构想的暂名（与 creativeProjects 一致）", "date": "YYYY-MM-DD", "time": "21:56–22:12（可空）", "place": "地点", "ref": "楼层或编号，如 AM0509", "present": ["在场的人（不含主角）"], "mentions": ["这次顺带提到的别的构想暂名"],
       "points": [{ "by": "谁说的（主角写“主角”）", "kind": "suggestion", "text": "说了什么，一句话", "adopted": "pending" }] }],
   "eraNotes": [{ "title": "标题", "text": "与时代背景有关、后续写作要遵守的事实" }]
@@ -228,7 +228,7 @@ export function normalizeBundle(obj) {
         perceptions: arr(b.perceptions).filter(x => str(x?.belief) && str(x.person)).map(x => ({
             person: str(x.person), topic: PERC_TOPICS.includes(str(x.topic)) ? str(x.topic) : '其他', belief: str(x.belief), kind: PERC_KIND[x.kind] ? x.kind : 'inference', date: date(x.date), penname: str(x.penname), evidence: str(x.evidence) })),
         creativeProjects: arr(b.creativeProjects || b.projects).map(x => (typeof x === 'string' ? { title: x } : x)).filter(x => str(x?.title)).map(x => ({
-            title: bare(x.title), penname: str(x.penname), stage: enumKey(PROJECT_STAGES, x.stage, 'planning'), since: date(x.since), themes: arr(x.themes).map(str).filter(Boolean),
+            title: bare(x.title), penname: str(x.penname), stage: enumKey(PROJECT_STAGES, x.stage, 'planning'), stageGiven: !!str(x.stage), since: date(x.since), themes: arr(x.themes).map(str).filter(Boolean),
             premise: str(x.premise), question: str(x.question || x.coreQuestion), forms: Array.isArray(x.forms) ? x.forms.map(str).join(' / ') : str(x.forms), order: str(x.order), work: bare(x.work), notes: str(x.notes) })),
         ideaDiscussions: arr(b.ideaDiscussions || b.ideaTalks).filter(x => str(x?.project)).map(x => ({
             project: bare(x.project), date: date(x.date), time: str(x.time), place: str(x.place), ref: str(x.ref), present: arr(x.present).map(str).filter(Boolean), mentions: arr(x.mentions).map(bare).filter(Boolean),
@@ -263,6 +263,7 @@ const sameName = (a, b) => { const n = s => String(s || '').replace(/[\s·・.�
 export function mergeBundles(a, b) {
     if (!a) return b;
     const out = { ...a, warnings: [...(a.warnings || []), ...(b.warnings || [])] };
+    out.storyDates = [...new Set([...(a.storyDates || (a.storyDate ? [a.storyDate] : [])), ...(b.storyDates || (b.storyDate ? [b.storyDate] : []))])];
     if (b.storyDate && (!a.storyDate || cmp(b.storyDate, a.storyDate) > 0)) out.storyDate = b.storyDate;
     if (b.place) out.place = b.place;
     for (const k of Object.keys(keyOf)) {
@@ -291,6 +292,22 @@ export function mergeBundles(a, b) {
 // ———————————— 预览与应用 ————————————
 
 const isMe = n => /^(主角|我|protagonist|me)$/i.test(String(n || '').trim()) || n === ME;
+const STORY_JUMP_MAX = 400;
+/** 整理包的故事日期比现在（没有就比最晚的作品发表日）晚了一年多：多半是作品里虚构的年代 */
+const refDate = (state, b) => state.currentDate || (state.works || []).map(w => w.pubDate).filter(Boolean).sort().pop() || (b.works || []).map(w => w.pubDate).filter(Boolean).sort().pop();
+const wild = (state, b, d) => { const ref = refDate(state, b); return !!ref && diffDays(d, ref) > STORY_JUMP_MAX; };
+/** 整理包的故事日期比现在（没有就比最晚的作品发表日）晚了一年多：多半是作品里虚构的年代 */
+export function storyDateSuspicious(state, b) {
+    return !!b.storyDate && wild(state, b, b.storyDate);
+}
+/** 分段整理时各段认出的日期里，挑最晚的一个“不离谱”的；离谱的单独列出 */
+export function fixStoryDate(state, b) {
+    const all = (b.storyDates?.length ? b.storyDates : [b.storyDate]).filter(Boolean);
+    const ok = all.filter(d => !wild(state, b, d)).sort();
+    b.storyDateWild = all.filter(d => wild(state, b, d));
+    b.storyDate = ok.pop() || b.storyDate;
+    return b;
+}
 function findTalk(state, x) {
     const pr = (state.projects || []).find(y => sameName(y.title, x.project));
     if (!pr) return null;
@@ -364,6 +381,9 @@ export function previewBundle(state, b) {
     for (const d of b.ideaDiscussions || []) for (const n of [...d.present, ...d.points.map(p => p.by)]) if (n && !isMe(n) && !has('persons', n)) miss.add(`灵感讨论里的“${n}”不在人物列表，将自动新建`);
     pv.warnings.push(...miss);
     pv.stale = staleImported(state, b).map(e => `${e.date} ${LAYERS[e.layer]?.label || e.layer} ${state.persons.find(p => p.id === e.personId)?.name || e.personName || ''}${e.workId ? ' 《' + (state.works.find(w => w.id === e.workId)?.title || '') + '》' : ''}${e.count ? ` 约${e.count}` : ''}`);
+    fixStoryDate(state, b);
+    if ((b.storyDateWild || []).length && !storyDateSuspicious(state, b)) pv.warnings.push(`有一段材料认出的日期 ${b.storyDateWild.join('、')} 比现在晚了一年多，像是作品里虚构的年代，已忽略`);
+    if (storyDateSuspicious(state, b)) pv.warnings.push(`整理包的故事日期 ${b.storyDate} 比现在（${state.currentDate || '最晚的作品发表日'}）晚了一年多，像是作品里虚构的年代，不会采用；真要跳过去，请在概览“手动调整日期”里改`);
     if (b.storyDate && state.currentDate && cmp(b.storyDate, state.currentDate) < 0) pv.warnings.push(`整理包的日期 ${b.storyDate} 早于当前故事日期 ${state.currentDate}，不会把日期往回调`);
     return pv;
 }
@@ -492,7 +512,8 @@ export function applyBundle(state, b, { kinds = null, dateMode = 'set', settings
         }
     }
     // 日期放在反响之前：阅读记录需要知道“现在”
-    if (b.storyDate && dateMode === 'set' && (!state.currentDate || cmp(b.storyDate, state.currentDate) > 0)) {
+    fixStoryDate(state, b);
+    if (b.storyDate && dateMode === 'set' && !storyDateSuspicious(state, b) && (!state.currentDate || cmp(b.storyDate, state.currentDate) > 0)) {
         report.lines.push(`故事日期：${state.currentDate || '（未设定）'} → ${b.storyDate}`);
         state.currentDate = b.storyDate;
     }
@@ -547,7 +568,7 @@ export function applyBundle(state, b, { kinds = null, dateMode = 'set', settings
         if (x.since && ex.since && cmp(x.since, ex.since) > 0) { /* 保留更早的首次提起日期 */ }
         ex.themes = [...new Set([...(ex.themes || []), ...x.themes])];
         if (x.penname) { const pid = penOf(x.penname); if (pid) ex.pennameId = pid; else ex.penNote = x.penname; }
-        if (x.work) { const w = findWork(state, x.work); if (w) { ex.workId = w.id; ex.stage = 'published'; } else report.skipped.push(`构想“${x.title}”关联的作品《${x.work}》不存在`); }
+        if (x.work) { const w = findWork(state, x.work); if (w) { ex.workId = w.id; if (!['submitted', 'published'].includes(x.stage) || !x.stageGiven) ex.stage = stageFromWork(w, state.currentDate); } else report.skipped.push(`构想“${x.title}”关联的作品《${x.work}》不存在`); }
         report[isNew ? 'created' : 'updated']?.push?.(`创作构想“${x.title}”`);
     }
     if (on('ideaDiscussions')) for (const x of b.ideaDiscussions || []) {

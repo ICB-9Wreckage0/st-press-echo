@@ -1327,28 +1327,37 @@ export { LAG_CLOSE, DEFAULT_CAPACITY, DEFAULT_DEADLINE };
  *   backfillEnd    推到原来的日期后收尾。
  * backfill() 是一口气做完的版本。
  */
-export function backfillBegin(state, settings, era, { mode = 'hidden' } = {}) {
+export function backfillBegin(state, settings, era, { mode = 'hidden', from = null, to = null } = {}) {
     useConcepts(state.concepts);
-    const target = state.backfillRun?.target || state.currentDate;
     const pubs = (state.works || []).map(w => w.pubDate).filter(Boolean).sort();
+    let target = to || state.backfillRun?.target || state.currentDate;
+    if (state.currentDate && !state.backfillRun && cmp(target, state.currentDate) > 0) target = state.currentDate;
     if (!target) throw new Error('需要先有故事日期');
     if (!pubs.length) throw new Error('没有带发表日期的作品，无从回溯');
     if (!(state.persons || []).length) throw new Error('人物列表是空的：回溯推演的是“人物”读到作品的经过，请先导入或添加人物');
-    const first = pubs[0];
-    if (cmp(first, target) > 0) throw new Error('作品都还没发表，不需要回溯');
+    const first = from && cmp(from, pubs[0]) > 0 ? from : pubs[0];
+    const partial = first !== pubs[0]; // 从中途开始：这天以前推演出的经过原样保留
+    if (cmp(first, target) > 0) throw new Error(from ? '开始日期晚于结束日期' : '作品都还没发表，不需要回溯');
     if (state.backfillRun?.savedRumors) state.rumors = state.backfillRun.savedRumors; // 重新开始时先还原
-    const removed = state.ledger.filter(e => e.origin === 'engine' && e.status !== 'approved').length;
-    state.ledger = state.ledger.filter(e => e.origin !== 'engine' || e.status === 'approved');
+    const after = d => !partial || (d && cmp(d, first) >= 0);
+    const recDate = r => [r.contactDate, r.readDate].filter(Boolean).sort().pop() || '';
+    const drop = e => e.origin === 'engine' && e.status !== 'approved' && after(e.date);
+    const removed = state.ledger.filter(drop).length;
+    state.ledger = state.ledger.filter(e => !drop(e));
     const keepRecIds = new Set(state.ledger.flatMap(e => (e.receptionId ? [e.receptionId] : [])));
-    const manualRecs = (state.receptions || []).filter(r => r.origin === 'manual');
-    state.receptions = (state.receptions || []).filter(r => r.origin !== 'manual' && keepRecIds.has(r.id));
-    state.rolls = Object.fromEntries(Object.entries(state.rolls || {}).filter(([, v]) => v?.manual));
-    state.followers = {};
-    state.impressions = {};
-    state.recommends = {};
-    state.identityLeaks = (state.identityLeaks || []).filter(x => x.status !== 'pending');
+    const manualRecs = (state.receptions || []).filter(r => r.origin === 'manual' && after(r.readDate));
+    state.receptions = (state.receptions || []).filter(r => (partial && !after(recDate(r)) && !(r.origin === 'manual' && after(r.readDate))) || (r.origin !== 'manual' && keepRecIds.has(r.id)));
+    const keptPairs = new Set(state.receptions.map(r => `${r.workId}|${r.personId}`));
+    state.rolls = Object.fromEntries(Object.entries(state.rolls || {}).filter(([k, v]) => v?.manual || (partial && keptPairs.has(k.split('|').slice(0, 2).join('|')))));
+    if (!partial) { state.followers = {}; state.impressions = {}; state.recommends = {}; }
+    else {
+        for (const pf of Object.values(state.followers || {})) for (const [pid, d] of Object.entries(pf)) if (after(d)) delete pf[pid];
+        for (const pm of Object.values(state.impressions || {})) for (const [pid, list] of Object.entries(pm)) { pm[pid] = (list || []).filter(x => !after(x.date)); if (!pm[pid].length) delete pm[pid]; }
+        for (const box of Object.values(state.recommends || {})) for (const [pid, r] of Object.entries(box)) if (after(r?.date)) delete box[pid];
+    }
+    state.identityLeaks = (state.identityLeaks || []).filter(x => x.status !== 'pending' || !after(x.date));
     state.backfillRun = {
-        mode, target, from: first, startedAt: new Date().toISOString(),
+        mode, target, from: first, partial, storyDate: state.currentDate, startedAt: new Date().toISOString(),
         savedRumors: JSON.parse(JSON.stringify(state.rumors || [])),
         beforeIds: state.ledger.map(e => e.id),
         manualRecIds: manualRecs.map(r => r.id), manualDone: [],
@@ -1356,7 +1365,46 @@ export function backfillBegin(state, settings, era, { mode = 'hidden' } = {}) {
     };
     state.receptions.push(...manualRecs.map(r => ({ ...r, pendingRerun: true })));
     state.currentDate = addDays(first, -1);
-    return { from: first, to: target, removed, persons: state.persons.length, works: pubs.length };
+    return { from: first, to: target, removed, persons: state.persons.length, works: pubs.length, partial };
+}
+
+/**
+ * 把故事日期往回调到 d，并清掉 d 以后推演出来的东西（跳错日期时用）。
+ * 清：引擎推出的反响（不论是否已入账）、引擎推出的阅读、印象、追读、推荐、身份泄露线索、幕后、这之后才出现的传闻。
+ * 不清：手动记录和整理包导入的记录（只报告数量，让你自己看）。
+ */
+export function countAfter(state, d) {
+    const late = x => x && cmp(x, d) > 0;
+    const recLate = r => late([r.contactDate, r.readDate].filter(Boolean).sort().pop());
+    return {
+        events: (state.ledger || []).filter(e => e.origin === 'engine' && late(e.date)).length,
+        manualEvents: (state.ledger || []).filter(e => e.origin !== 'engine' && late(e.date)).length,
+        receptions: (state.receptions || []).filter(r => r.origin !== 'manual' && recLate(r)).length,
+        offscreen: (state.offscreen || []).filter(o => late(o.to || o.from)).length,
+    };
+}
+export function rewindTo(state, d) {
+    const late = x => x && cmp(x, d) > 0;
+    const recLate = r => late([r.contactDate, r.readDate].filter(Boolean).sort().pop());
+    const n = countAfter(state, d);
+    state.ledger = (state.ledger || []).filter(e => !(e.origin === 'engine' && late(e.date)));
+    state.receptions = (state.receptions || []).filter(r => !(r.origin !== 'manual' && recLate(r)));
+    const pairs = new Set(state.receptions.map(r => `${r.workId}|${r.personId}`));
+    state.rolls = Object.fromEntries(Object.entries(state.rolls || {}).filter(([k, v]) => v?.manual || pairs.has(k.split('|').slice(0, 2).join('|'))));
+    for (const pf of Object.values(state.followers || {})) for (const [pid, x] of Object.entries(pf)) if (late(x)) delete pf[pid];
+    for (const pm of Object.values(state.impressions || {})) for (const [pid, list] of Object.entries(pm)) { pm[pid] = (list || []).filter(x => !late(x.date)); if (!pm[pid].length) delete pm[pid]; }
+    for (const box of Object.values(state.recommends || {})) for (const [pid, r] of Object.entries(box)) if (late(r?.date)) delete box[pid];
+    state.identityLeaks = (state.identityLeaks || []).filter(x => !late(x.date));
+    const osGone = new Set((state.offscreen || []).filter(o => late(o.to || o.from)).map(o => o.id));
+    state.offscreen = (state.offscreen || []).filter(o => !osGone.has(o.id));
+    state.rumors = (state.rumors || []).filter(r => !(r.from && osGone.has(r.from)) && !late(r.date));
+    for (const r of state.rumors) if (late(r.lastDate)) r.lastDate = d;
+    state.publicImages = (state.publicImages || []).filter(x => !late(x.asOf || x.date));
+    state.percReviews = (state.percReviews || []).filter(x => !late(x.asOf || x.date));
+    state.detectedDate = null;
+    state.currentDate = d;
+    recomputeReputation(state);
+    return n;
 }
 
 function runSettings(state, settings) {

@@ -599,7 +599,7 @@ function base(seed = 'reg') {
     assert.equal(I.ideasKnownBy(t, 'gour', '1890-05-02').length, 0, '不在场的人不知道');
     assert.equal(I.ideasKnownBy(t, 'mir', '1890-04-30').length, 0, '讨论之前不知道');
     assert(!JSON.stringify(I.ideasKnownBy(t, 'mir', '1890-05-02')).includes('医生的手记'), '米尔博不知道提奥那次聊的');
-    assert(personEntry(t, t.persons.find(p => p.id === 'theo')).content.includes('还没写成'));
+    assert(personEntry(t, t.persons.find(p => p.id === 'theo')).content.includes('还没写'));
     assert(!personEntry(t, t.persons.find(p => p.id === 'gour')).content.includes('变性'));
     // 没关联作品：读别的书时不带
     assert.equal(I.ideaLines(t, t.persons.find(p => p.id === 'mir'), '1890-09-01', { workId: 'aine' }).length, 0);
@@ -677,5 +677,63 @@ function base(seed = 'reg') {
     const cov = B.summaryCoverage(msgs);
     assert.equal(cov.withSummary, 1); assert.equal(cov.total, 2);
     ok('只读摘要：取 <Narrative_Matrix> 里的内容，标上故事日期；主角发言照旧读全文');
+}
+// 33. 回溯可以指定起止日期：从中途开始时，之前推出来的阅读和印象原样保留；可以只推到较早的日期
+{
+    const SS = { ...S, autoApprove: 'none' };
+    const bf = base('part'); bf.currentDate = '1890-09-01';
+    const b = E.backfillBegin(bf, SS, null, { mode: 'all' });
+    for (const d of ['1890-06-15', '1890-08-01', b.to]) E.backfillStep(bf, SS, null, d);
+    E.backfillEnd(bf);
+    const F = '1890-05-10';
+    const before = JSON.stringify(bf.receptions.filter(r => [r.contactDate, r.readDate].filter(Boolean).sort().pop() < F).map(r => [r.id, r.read, r.readDate]).sort());
+    const impBefore = JSON.stringify(Object.values(bf.impressions.ee || {}).flat().filter(x => x.date < F).map(x => x.date + x.workId).sort());
+    const nAfter = bf.receptions.filter(r => (r.contactDate || r.readDate) >= F).length;
+    const b2 = E.backfillBegin(bf, SS, null, { mode: 'all', from: F, to: '1890-08-15' });
+    assert(b2.partial && b2.from === F && b2.to === '1890-08-15');
+    assert.equal(bf.currentDate, '1890-05-09');
+    assert.equal(JSON.stringify(bf.receptions.filter(r => [r.contactDate, r.readDate].filter(Boolean).sort().pop() < F).map(r => [r.id, r.read, r.readDate]).sort()), before, '起点以前的阅读原样保留');
+    assert(Object.values(bf.impressions.ee || {}).flat().every(x => x.date < F), '起点以后的印象清掉重推');
+    E.backfillStep(bf, SS, null, '1890-08-15');
+    E.backfillEnd(bf);
+    assert.equal(bf.currentDate, '1890-08-15', '只推到指定的终点');
+    assert.equal(JSON.stringify(Object.values(bf.impressions.ee || {}).flat().filter(x => x.date < F).map(x => x.date + x.workId).sort()), impBefore);
+    const nAfter2 = bf.receptions.filter(r => (r.contactDate || r.readDate) >= F).length;
+    assert(nAfter > 0 && nAfter2 > 0, `起点以后重新推出了阅读（原来 ${nAfter} 条，现在 ${nAfter2} 条）`);
+    ok('回溯可以指定从哪天到哪天：起点以前的经过原样保留，只重推起点以后');
+}
+// 34. 构想关联作品后：发表日没到是“已投稿”，到了自动变“已发表”
+{
+    const I = await import('../src/ideas.js');
+    const t = base('stage'); t.currentDate = '1890-04-10';
+    B.applyBundle(t, B.normalizeBundle({ creativeProjects: [{ title: '长子构想', work: '长子' }] }), {});
+    assert.equal(t.projects[0].stage, 'submitted');
+    t.currentDate = '1890-04-20'; I.syncStages(t);
+    assert.equal(t.projects[0].stage, 'published');
+    ok('构想关联作品：未到发表日是“已投稿”，到了自动变“已发表”');
+}
+// 35. 日期跳错：整理包里写未来的作品不会把故事日期带过去；改回日期时清掉跳错之后推出来的东西
+{
+    const t = base('wild'); t.currentDate = '1890-05-01';
+    const a = B.normalizeBundle({ storyDate: '1890-05-03' }), c = B.normalizeBundle({ storyDate: '2030-06-01' });
+    const m = B.mergeBundles(B.mergeBundles(null, c), a); // 先来的那段是 2030
+    const pv = B.previewBundle(t, m);
+    assert(pv.warnings.some(w => w.includes('2030-06-01')), '提示忽略了离谱的日期');
+    B.applyBundle(t, m, {});
+    assert.equal(t.currentDate, '1890-05-03', '采用不离谱的那个日期');
+    assert(B.storyDateSuspicious({ currentDate: '1890-05-01' }, { storyDate: '2030-01-01' }));
+    // 跳错了再改回
+    const SS = { ...S, autoApprove: 'minor' };
+    E.advanceTo(t, '1890-09-01', SS, null);
+    const nEv = t.ledger.filter(e => e.origin === 'engine' && e.date > '1890-06-01').length;
+    const n = E.countAfter(t, '1890-06-01');
+    assert.equal(n.events, nEv);
+    E.rewindTo(t, '1890-06-01');
+    assert.equal(t.currentDate, '1890-06-01');
+    assert(!t.ledger.some(e => e.origin === 'engine' && e.date > '1890-06-01'));
+    assert(!t.receptions.some(r => r.origin !== 'manual' && [r.contactDate, r.readDate].filter(Boolean).sort().pop() > '1890-06-01'));
+    assert(Object.values(t.impressions || {}).every(pm => Object.values(pm).flat().every(x => x.date <= '1890-06-01')));
+    E.advanceTo(t, '1890-07-01', SS, null);
+    ok('写未来的作品不会把故事日期带过去；日期改回时清掉跳错之后推出来的东西，之后照常推进');
 }
 console.log('回归测试全部通过');

@@ -5,7 +5,7 @@ import { weekdayZh, normalizeISO, yearOf, cmp, addDays, diffDays } from './date.
 import { planFloorSegments } from './segments.js';
 import {
     FORMS, PERIODICITY, CIRCLES, LAYERS, ROLES, knownToUser, knownSince, repLabel, fameLabel, esteemLabel, FAME_LEVELS, recomputeReputation, repBreakdown, repOrphans, fixRepOrphans, setStatus, rerollWork, advanceTo, byId, columnSlots,
-    rerollPerson, rerollOutlet, approxIssue, READ_STATES, STRENGTH, EXPRESSION, CHANNELS, OPINION_STATUS, REL_TYPES, REL_FREQ, REL_BASIS, isMutual, relationsBetween, edgeFlows, findPaths, relationsOf, opinionStatus, isMajor, recordManualReading, backfill, backfillBegin, backfillStep, backfillEnd, simulate, impressionAt, IMPRESSION_LABEL, seriesKey, READ_DONE } from './engine.js';
+    rerollPerson, rerollOutlet, approxIssue, READ_STATES, STRENGTH, EXPRESSION, CHANNELS, OPINION_STATUS, REL_TYPES, REL_FREQ, REL_BASIS, isMutual, relationsBetween, edgeFlows, findPaths, relationsOf, opinionStatus, isMajor, recordManualReading, backfill, backfillBegin, backfillStep, backfillEnd, countAfter, rewindTo, simulate, impressionAt, IMPRESSION_LABEL, seriesKey, READ_DONE } from './engine.js';
 import { buildEvidenceCard, cardText, generateOpinion, OPINION_DIMS, STYLE_CHECKLIST, RESPECT, FOLLOW, draftPersonProfile, draftWorkClaims } from './analysis.js';
 import {
     epistolaryAvailable, epistolaryStoryDate, sendToEpistolary, epistolaryWritable, scanLetters, peopleProposals, loadBackup, clearBackup, backupInfo, archiveSource,
@@ -20,7 +20,7 @@ import { extractFromText, loadWorldbookText } from './extract.js';
 import { callLLM, listModels } from './llm.js';
 import { suggestRelations, acceptRelSuggestion, CERTAINTY, checkOutlets, acceptOutletCheck, fmtOutletVal, OUT_FIELDS } from './relsuggest.js';
 import { Fab } from './fab.js';
-import { PROJECT_STAGES, POINT_KINDS, ADOPT, adoptOptions, ME, blankProject, blankTalk, blankPoint, talkPeople, normProject, normTalk } from './ideas.js';
+import { PROJECT_STAGES, POINT_KINDS, ADOPT, adoptOptions, ME, blankProject, blankTalk, blankPoint, talkPeople, normProject, normTalk, stageFromWork, syncStages } from './ideas.js';
 import { FACT_TOPICS, FACT_VIA, PERC_KIND, PERC_TOPICS, factsKnownBy, perceptionsOf, blankFact } from './perception.js';
 import { perceptionMatrix, latestImage, publicPieces, activeCircles, generatePublicImage, reviewPerceptions, manualPerception, blankSelf, blankAssumed, SELF_MODE, SPREAD, REVIEW_TYPE } from './image.js';
 import { workTimeline, timelineSvg, networkData, visibleNetwork, layoutNetwork, networkSvg, paperHtml, paperDates, PAPER_CSS, outletOriginal, frDate, paperMissingFr, paperItems } from './views.js';
@@ -52,6 +52,7 @@ let materials = []; // 一键整理的材料（只在内存里）：{ id, label,
 let orgAbort = null;
 let findQ = {}; // 各页的搜索词
 const foldOpen = new Set(); // 阅读记录里展开的作品
+let userToggled = null; // 你亲手点开/收起的折叠块（只记这种）
 let bundleEdit = null; // 预览里正在改的条目 { k, i } 或 { all: true }
 let simView = null; // 预演视图：{ kind: 'work'|'person', ... }
 
@@ -256,7 +257,7 @@ export function mountUI(appApi) {
     panel.innerHTML = `
       <div class="pe-header" title="按住标题栏拖动窗口；双击恢复默认位置">
         <span class="pe-title">¶ 报刊回声</span>
-        <span class="pe-datechip" id="pe-head-date"></span>
+        <span class="pe-datechip" id="pe-head-date" data-act="goto-date" role="button" tabindex="0" title="点这里改日期"></span>
         <span class="pe-busy" id="pe-busy" data-act="con-toggle" title="点开控制台看详细进度"></span>
         <span class="pe-spacer"></span>
         <button class="pe-close pe-undo-btn" id="pe-undo" data-act="undo" hidden>↶</button>
@@ -294,7 +295,8 @@ export function mountUI(appApi) {
     panel.addEventListener('input', e => { if (e.target.id === 'pe-find') { findQ[tab] = e.target.value; applyFind(); } });
     panel.addEventListener('keydown', e => { if (e.target.id === 'pe-find' && e.key === 'Escape') { e.stopPropagation(); findQ[tab] = ''; e.target.value = ''; applyFind(); } });
     // 记住阅读记录里哪些作品是展开的（搜索时自动展开的不算）
-    panel.addEventListener('toggle', e => { const d = e.target; if (d.dataset?.pcfold && simView?.kind === 'perc') simView.open = { ...simView.open, [d.dataset.pcfold]: d.open }; if (d.dataset?.fold && !findTerms().length) { if (d.open) foldOpen.add(d.dataset.fold); else foldOpen.delete(d.dataset.fold); } }, true);
+    panel.addEventListener('click', e => { const sm = e.target.closest?.('summary'); if (sm) userToggled = sm.parentElement; }, true);
+    panel.addEventListener('toggle', e => { const d = e.target; if (d.dataset?.sec && d === userToggled && !d.hasAttribute('data-force')) { userToggled = null; const ss = getSettings(); ss.secOpen = { ...(ss.secOpen || {}), [d.dataset.sec]: d.open }; saveSettings(); } if (d.dataset?.pcfold && simView?.kind === 'perc') simView.open = { ...simView.open, [d.dataset.pcfold]: d.open }; if (d.dataset?.fold && !findTerms().length) { if (d.open) foldOpen.add(d.dataset.fold); else foldOpen.delete(d.dataset.fold); } }, true);
     panel.addEventListener('input', e => { if (e.target.dataset?.txt != null && e.target.tagName === 'INPUT') syncTxtField(e.target); });
     const zone = e => e.target.closest?.('#pe-txt-drop, #pe-org-drop');
     panel.addEventListener('dragover', e => { const z = zone(e); if (z) { e.preventDefault(); z.classList.add('pe-drop-on'); } });
@@ -358,7 +360,7 @@ function bindWindow(panel) {
         el.addEventListener('pointerup', end);
         el.addEventListener('pointercancel', end);
     };
-    drag(head, (r, dx, dy) => applyRect(panel, { ...r, left: r.left + dx, top: r.top + dy }), e => e.target.closest('button, input, select, a'));
+    drag(head, (r, dx, dy) => applyRect(panel, { ...r, left: r.left + dx, top: r.top + dy }), e => e.target.closest('button, input, select, a, #pe-head-date'));
     drag(grip, (r, dx, dy) => applyRect(panel, { ...r, width: r.width + dx, height: r.height + dy }));
     head.addEventListener('dblclick', e => { if (e.target.closest('button')) return; save(null); applyRect(panel, null); });
 }
@@ -508,9 +510,38 @@ export function refresh() {
     // 统一成酒馆原生控件样式（与书信簿一致）
     body.querySelectorAll('button:not(.pe-find-x):not(.pe-linkbtn)').forEach(b => b.classList.add('menu_button'));
     body.querySelectorAll('input[type=text], input[type=number], input[type=password], select, textarea').forEach(x => x.classList.add('text_pole'));
+    if (!simView) decorateSections(body, s);
     body.scrollTop = y;
     if (!simView) applyFind();
     if (simView?.kind === 'network') bindNetwork();
+}
+
+/**
+ * 页面上的大块：折叠块记住你上次是展开还是收起；块多的页面顶部放一排跳转按钮。
+ * data-force 的折叠块（正在编辑、回溯进行中）总是展开。
+ */
+const secKey = el => tab + ':' + (el.querySelector(':scope > summary, :scope > h4')?.childNodes[0]?.textContent || el.textContent || '').replace(/[\s\d＋+]/g, '').slice(0, 12);
+function decorateSections(body, s) {
+    s.secOpen = s.secOpen || {};
+    const tops = [...body.children].filter(el => el.matches('details.pe-fold, section') && !el.matches('.pe-find'));
+    for (const d of tops) {
+        const key = secKey(d);
+        d.dataset.sec = key;
+        if (d.tagName === 'DETAILS' && !d.hasAttribute('data-force') && key in s.secOpen) d.open = s.secOpen[key];
+    }
+    let marks = tops;
+    if (marks.length < 4) {
+        // 年代页这种：一个大块里有很多小标题
+        marks = [...body.querySelectorAll('details.pe-era-sec, #pe-body > section > h4')].filter(x => !x.closest('.pe-editor'));
+        if (marks.length < 5) return;
+    }
+    const label = el => (el.tagName === 'H4' ? el.childNodes[0]?.textContent : el.querySelector(':scope > summary, :scope > h4, :scope > .pe-era-title')?.childNodes[0]?.textContent || '').trim().replace(/[：:（(].*$/, '').slice(0, 10);
+    const chips = marks.map((el, i) => { el.dataset.jumpi = i; const t = label(el); return t ? `<button class="pe-jump-chip" data-act="jump" data-i="${i}">${h(t)}</button>` : ''; }).join('');
+    const bar = document.createElement('div');
+    bar.className = 'pe-jump';
+    bar.innerHTML = `<span class="pe-muted">跳到</span>${chips}<button class="pe-jump-chip pe-jump-top" data-act="jump-top" title="回到顶部">↑</button>`;
+    const find = body.querySelector(':scope > .pe-find');
+    if (find) find.after(bar); else body.prepend(bar);
 }
 
 function commit(msg) {
@@ -585,6 +616,23 @@ function overview(st, s) {
     ${(st.personSuggestions || []).some(x => x.status === 'pending') ? `<div class="pe-callout">AI 推荐了 <b>${st.personSuggestions.filter(x => x.status === 'pending').length}</b> 位可能读到作品的人，等你确认。<button class="pe-primary" data-tab-go="people">去看看</button></div>` : ''}
     ${cand ? `<div class="pe-callout pe-callout-accent">有 <b>${cand}</b> 条反响等你确认。<button class="pe-primary" data-tab-go="queue">去审核</button></div>` : ''}
 
+    <details class="pe-fold"><summary>手动调整日期与地点</summary>
+      <div class="pe-toolbar">
+        <input id="pe-date" type="text" value="${h(d || '')}" placeholder="YYYY-MM-DD" style="width:9em">
+        <button class="pe-primary" data-act="date-advance">推进到此日期</button>
+        <button data-act="date-set" title="只改日期，不产生新的推演">设为当前（不推演）</button>
+        <button data-act="date-detect">从最新消息识别</button>
+      </div>
+      <div class="pe-muted">日期只会向前推进；正文里提到的较早日期（例如回忆往事）不会把时间拨回去。改写或删除消息会自动回滚。日期跳错了（比如被写未来的作品带到了 2030 年），在这里填回正确的日期，点“设为当前（不推演）”，会问你要不要一起清掉跳错之后推出来的东西；年代档案也会跟着切回那一年。</div>
+      <div class="pe-toolbar">
+        <span>年份 <b>${h(st.era?.year ?? '—')}</b></span>
+        <input id="pe-place" type="text" value="${h(st.era?.place || '')}" placeholder="如：法国·巴黎" style="width:10em">
+        <button data-act="place-save">保存地点</button>
+        <button data-act="place-guess">从聊天猜测</button>
+      </div>
+    </details>
+    <details class="pe-fold" ${st.backfillRun || !st.backfilledAt ? 'open' : ''} ${st.backfillRun ? 'data-force' : ''}><summary>回溯推演：补上从首次发表（或你指定的日期）到现在的经过</summary>${backfillBody(st)}</details>
+
     <h4>最近入账</h4>
     ${recent.length ? recent.map(e => evCard(st, e, '', { compact: true })).join('') + '<div class="pe-more"><a class="pe-link" data-tab-go="ledger">查看全部账本 →</a></div>' : '<div class="pe-empty-sm">还没有入账的反响。</div>'}
 
@@ -594,26 +642,11 @@ function overview(st, s) {
 
     ${offscreenBlock(st)}
 
-    <h4>坊间传闻</h4>
+    <details class="pe-fold" open><summary>坊间传闻 <span class="pe-muted">${(st.rumors || []).length} 条</span></summary>
     ${rumors || '<div class="pe-empty-sm">暂无。</div>'}
     <div class="pe-toolbar"><input id="pe-rumor" type="text" placeholder="手动添加一条传闻" class="pe-grow"><button data-act="rumor-add">添加</button></div>
-
-    <details class="pe-fold"><summary>手动调整日期与地点</summary>
-      <div class="pe-toolbar">
-        <input id="pe-date" type="text" value="${h(d || '')}" placeholder="YYYY-MM-DD" style="width:9em">
-        <button class="pe-primary" data-act="date-advance">推进到此日期</button>
-        <button data-act="date-set" title="只改日期，不产生新的推演">设为当前（不推演）</button>
-        <button data-act="date-detect">从最新消息识别</button>
-      </div>
-      <div class="pe-muted">日期只会向前推进；正文里提到的较早日期（例如回忆往事）不会把时间拨回去。改写或删除消息会自动回滚。</div>
-      <div class="pe-toolbar">
-        <span>年份 <b>${h(st.era?.year ?? '—')}</b></span>
-        <input id="pe-place" type="text" value="${h(st.era?.place || '')}" placeholder="如：法国·巴黎" style="width:10em">
-        <button data-act="place-save">保存地点</button>
-        <button data-act="place-guess">从聊天猜测</button>
-      </div>
     </details>
-    <details class="pe-fold" ${st.backfillRun || !st.backfilledAt ? 'open' : ''}><summary>回溯推演：补上从首次发表到现在的经过</summary>${backfillBody(st)}</details>
+
     <details class="pe-fold"><summary>日志</summary>
       <ul class="pe-log">${(st.log || []).slice(0, 30).map(l => `<li><span class="pe-muted">${h(l.date || '')}</span> ${h(l.text)}</li>`).join('')}</ul>
     </details>`;
@@ -727,9 +760,10 @@ function simPersonPage(st) {
 let bfForm = { mode: 'hidden', by: 'floors', size: 100 };
 
 /** 把聊天按楼层或字数分组，每组取其中识别到的最后一个故事日期 */
-function planSegments(st, by, size) {
-    const target = st.backfillRun?.target || st.currentDate;
-    const first = st.works.map(w => w.pubDate).filter(Boolean).sort()[0];
+function planSegments(st, by, size, { from = null, to = null } = {}) {
+    const target = to || st.backfillRun?.target || st.currentDate;
+    const pub0 = st.works.map(w => w.pubDate).filter(Boolean).sort()[0];
+    const first = from && pub0 && cmp(from, pub0) > 0 ? from : pub0;
     let out = [];
     planSegments.info = null;
     if (by !== 'days') {
@@ -767,7 +801,7 @@ function backfillBody(st) {
             </div></div>`;
         };
         return `<div class="pe-callout pe-callout-accent"><div>回溯进行中（${run.mode === 'hidden' ? '只补看不见的部分' : '全部补'}）：已推到 <b>${h(st.currentDate)}</b>，目标 ${h(run.target)}，${done}/${segs.length} 段。回溯期间新消息不会触发自动推进。</div></div>
-          <div class="pe-toolbar">${next ? `<button class="pe-primary" data-act="bf-next">推演下一段（到 ${h(next.endDate)}）</button><button data-act="bf-all">剩下的一口气推完</button>` : '<button class="pe-primary" data-act="bf-finish">完成回溯</button>'}<button data-act="bf-cancel">放弃，从头再来</button></div>
+          <div class="pe-toolbar">${next ? `<label class="pe-inline-field" title="改这个日期，下一段就推到这天；之后的分段自动顺延">下一段推到 <input id="pe-bf-nextdate" type="text" value="${h(next.endDate)}" style="width:8em"></label><button class="pe-primary" data-act="bf-next">推演下一段</button><button data-act="bf-all">剩下的一口气推完</button>` : '<button class="pe-primary" data-act="bf-finish">完成回溯</button>'}<button data-act="bf-cancel">放弃，从头再来</button></div>
           ${segs.map(segLine).join('')}`;
     }
     const sizeHint = { floors: '每段多少楼', chars: '每段多少字', days: '每段多少天（故事内）' };
@@ -778,12 +812,15 @@ function backfillBody(st) {
       <div class="pe-toolbar">
         <label class="pe-inline-field">补什么 <select id="pe-bf-mode"><option value="hidden" ${bfForm.mode === 'hidden' ? 'selected' : ''}>只补看不见的部分（推荐）</option><option value="all" ${bfForm.mode === 'all' ? 'selected' : ''}>连公开报道和私信也补（逐条审核）</option></select></label>
         <label class="pe-inline-field">分段 <select id="pe-bf-by"><option value="floors" ${bfForm.by === 'floors' ? 'selected' : ''}>按聊天楼层</option><option value="chars" ${bfForm.by === 'chars' ? 'selected' : ''}>按文本量</option><option value="days" ${bfForm.by === 'days' ? 'selected' : ''}>按故事天数</option></select></label>
+        <label class="pe-inline-field" title="留空 = 从最早的作品发表日起。填一个较晚的日期，只重推这天以后的经过，之前推出来的原样保留">从 <input id="pe-bf-from" type="text" value="${h(bfForm.from || '')}" placeholder="${h(pubs[0])}" style="width:8em"></label>
+        <label class="pe-inline-field" title="留空 = 推到当前故事日期。可以填更早的日期，只推到那天">到 <input id="pe-bf-to" type="text" value="${h(bfForm.to || '')}" placeholder="${h(st.currentDate)}" style="width:8em"></label>
         <label class="pe-inline-field" title="${sizeHint[bfForm.by]}">每段 <input id="pe-bf-size" type="number" min="1" value="${bfForm.size}" style="width:6em"> ${({ floors: '楼', chars: '字', days: '天' })[bfForm.by]}</label>
         <button class="pe-primary" data-act="bf-begin">生成分段并开始</button>
       </div>
       <ul class="pe-era-ul pe-muted">
         <li><b>只补看不见的部分</b>：已导入的剪报、读者来信、私信视为当时的全部。补的是谁读过哪部作品、私下怎么看、跟谁谈起，以及以后会不会对旧作发声。</li>
         <li><b>全部补</b>：导入的记录不全时用。补出的书评、私信、转载标着“回溯”，进待审核，不自动入账。</li>
+        <li><b>从 / 到</b>：默认从最早的作品发表日推到今天。只想重推某一段（比如 8 月以后），在“从”里填 1890-08-01：这天以前推出来的阅读、印象原样保留，只重推这天以后的；“到”可以填得比今天早，推完后剩下的日子照常推进。</li>
         <li><b>按楼层 / 文本量</b>：从聊天里逐楼识别故事日期，每段推到那段里出现的最后一个日期。聊天里识别不到日期时，自动改成每 14 天一段。</li>
       </ul>`;
 }
@@ -1119,10 +1156,10 @@ function txtImportBlock(st) {
 }
 
 function works(st) {
-    return txtImportBlock(st)
+    return listBlock('作品', 'work', [...st.works].sort((a, b) => cmp(a.pubDate || '9', b.pubDate || '9')), WORK_SPEC, st, w => `${penChip(st, w.pennameId)} <b>${bt(w.title)}</b> <small>${h(FORMS[w.form] || '')} · ${h(byId(st.outlets, w.outletId)?.name || '')} · ${h(w.pubDate || '未定日期')}${w.datePrecision ? ({ xun: '（只知道旬）', month: '（只知道月份）', noLaterThan: '（不晚于）' }[w.datePrecision] || '') : ''}${srcLen(st, w) ? ` · 原文 ${srcLen(st, w)} 字` : ''}${w.evidence ? ' · 有证据卡' : ''}${(w.claims || []).length ? ` · 主张 ${w.claims.length}` : ''}</small>`, w => penColor(st, w.pennameId) || 'var(--pe-border)', st.pennames.length > 1 ? `<div class="pe-legend">${st.pennames.map(p => penChip(st, p.id)).join('')}</div>` : '', w => `<button data-act="tl-work" data-id="${w.id}" title="这部作品到今天为止的反响：谁哪天读到、哪天见报、哪天来信、在哪里被谈起">时间线</button><button class="pe-primary" data-act="sim-work" data-id="${w.id}" title="谁可能读到、会怎么反应；也可以假设改投别的刊物">推演</button>`)
         + ideasBlock(st)
-        + listBlock('作品', 'work', [...st.works].sort((a, b) => cmp(a.pubDate || '9', b.pubDate || '9')), WORK_SPEC, st, w => `${penChip(st, w.pennameId)} <b>${bt(w.title)}</b> <small>${h(FORMS[w.form] || '')} · ${h(byId(st.outlets, w.outletId)?.name || '')} · ${h(w.pubDate || '未定日期')}${w.datePrecision ? ({ xun: '（只知道旬）', month: '（只知道月份）', noLaterThan: '（不晚于）' }[w.datePrecision] || '') : ''}${srcLen(st, w) ? ` · 原文 ${srcLen(st, w)} 字` : ''}${w.evidence ? ' · 有证据卡' : ''}${(w.claims || []).length ? ` · 主张 ${w.claims.length}` : ''}</small>`, w => penColor(st, w.pennameId) || 'var(--pe-border)', st.pennames.length > 1 ? `<div class="pe-legend">${st.pennames.map(p => penChip(st, p.id)).join('')}</div>` : '', w => `<button data-act="tl-work" data-id="${w.id}" title="这部作品到今天为止的反响：谁哪天读到、哪天见报、哪天来信、在哪里被谈起">时间线</button><button class="pe-primary" data-act="sim-work" data-id="${w.id}" title="谁可能读到、会怎么反应；也可以假设改投别的刊物">推演</button>`)
-        + listBlock('笔名', 'penname', st.pennames, PEN_SPEC, st, p => `${penChip(st, p.id)} ${p.owner ? '<small>（' + h(p.owner) + '）</small>' : ''} ${p.publicIdentityKnown ? '<small class="pe-tag">身份已公开</small>' : ''}`, p => penColor(st, p.id));
+        + listBlock('笔名', 'penname', st.pennames, PEN_SPEC, st, p => `${penChip(st, p.id)} ${p.owner ? '<small>（' + h(p.owner) + '）</small>' : ''} ${p.publicIdentityKnown ? '<small class="pe-tag">身份已公开</small>' : ''}`, p => penColor(st, p.id))
+        + `<details class="pe-fold"><summary>从 txt 导入作品</summary>${txtImportBlock(st)}</details>`;
 }
 
 async function loadTxtFiles(files) {
@@ -1213,8 +1250,10 @@ function conceptsBlock(st) {
 }
 
 function people(st) {
-    return factsBlock(st) + `<div class="pe-toolbar"><button class="pe-primary" data-act="nw-open" title="谁和谁相熟、谁把作品推荐给了谁、身份可能从谁那里泄露">人物关系网</button><button class="pe-primary" data-act="pc-open" title="主角怎么看自己、以为别人怎么看他；别人实际怎么看；各读者圈子公开怎么说——哪里对不上">认知对照</button></div>` + suggestBlock(st) + relSuggestBlock(st) + loreBlock(st) + conceptsBlock(st) + outletCheckBlock(st) + listBlock('刊物', 'outlet', st.outlets, OUTLET_SPEC, st, o => `<b>${h(o.name)}</b> <small>${h(PERIODICITY[o.periodicity] || '')}${o.periodicity === 'weekly' && Number.isInteger(o.weekday) ? '·' + WEEKDAYS[o.weekday] : ''} · ${h(CIRCLES[o.circle] || '')} · ${h(tagsToText(o.politics))}</small>`)
-        + listBlock('人物', 'person', [...st.persons].sort((a, b) => closeOf(b) - closeOf(a)), PERSON_SPEC, st, p => `${personTag(p)} <span class="pe-chip pe-close-chip" style="--c:${CLOSE_COLOR[closeOf(p)]}">${CLOSE[closeOf(p)]}</span> <small>${(p.roles || []).map(r => ROLES[r]).join('/')} · ${(p.outletIds || []).map(id => byId(st.outlets, id)?.name).filter(Boolean).join('、') || '无供稿刊物'} ${(p.relations || []).length ? ` · 熟人 ${(p.relations || []).length}` : ''}${(p.stances || []).length ? ` · 立场 ${p.stances.length}` : ''}${(p.stylePrefs || []).length ? ` · 文体偏好 ${p.stylePrefs.length}` : ''}${p.knowsIdentity ? ' · 知道笔名身份' : ''}${p.real ? ' · 真实人物' : ''}${p.active === false ? ' · 不参与推演' : ''}</small>`, p => CLOSE_COLOR[closeOf(p)], `<div class="pe-muted">颜色表示与主角的私交，按私交从深到浅排列：</div>${closeLegend()}`, p => `<button class="pe-primary" data-act="sim-person" data-id="${p.id}" title="此人和作者作品的关系；假如他读到某部作品会怎样">推演</button>`);
+    return `<div class="pe-toolbar"><button class="pe-primary" data-act="nw-open" title="谁和谁相熟、谁把作品推荐给了谁、身份可能从谁那里泄露">人物关系网</button><button class="pe-primary" data-act="pc-open" title="主角怎么看自己、以为别人怎么看他；别人实际怎么看；各读者圈子公开怎么说——哪里对不上">认知对照</button></div>`
+        + listBlock('人物', 'person', [...st.persons].sort((a, b) => closeOf(b) - closeOf(a)), PERSON_SPEC, st, p => `${personTag(p)} <span class="pe-chip pe-close-chip" style="--c:${CLOSE_COLOR[closeOf(p)]}">${CLOSE[closeOf(p)]}</span> <small>${(p.roles || []).map(r => ROLES[r]).join('/')} · ${(p.outletIds || []).map(id => byId(st.outlets, id)?.name).filter(Boolean).join('、') || '无供稿刊物'} ${(p.relations || []).length ? ` · 熟人 ${(p.relations || []).length}` : ''}${(p.stances || []).length ? ` · 立场 ${p.stances.length}` : ''}${(p.stylePrefs || []).length ? ` · 文体偏好 ${p.stylePrefs.length}` : ''}${p.knowsIdentity ? ' · 知道笔名身份' : ''}${p.real ? ' · 真实人物' : ''}${p.active === false ? ' · 不参与推演' : ''}</small>`, p => CLOSE_COLOR[closeOf(p)], `<div class="pe-muted">颜色表示与主角的私交，按私交从深到浅排列：</div>${closeLegend()}`, p => `<button class="pe-primary" data-act="sim-person" data-id="${p.id}" title="此人和作者作品的关系；假如他读到某部作品会怎样">推演</button>`)
+        + listBlock('刊物', 'outlet', st.outlets, OUTLET_SPEC, st, o => `<b>${h(o.name)}</b> <small>${h(PERIODICITY[o.periodicity] || '')}${o.periodicity === 'weekly' && Number.isInteger(o.weekday) ? '·' + WEEKDAYS[o.weekday] : ''} · ${h(CIRCLES[o.circle] || '')} · ${h(tagsToText(o.politics))}</small>`)
+        + factsBlock(st) + suggestBlock(st) + relSuggestBlock(st) + loreBlock(st) + conceptsBlock(st) + outletCheckBlock(st);
 }
 
 // ———— 年代档案的排版：把模型返回的长串拆成卡片、标签和列表 ————
@@ -1826,7 +1865,7 @@ function onChange(e) {
 }
 
 async function onClick(e) {
-    const btn = e.target.closest('button, [data-tab], [data-tab-go]');
+    const btn = e.target.closest('button, [data-tab], [data-tab-go], #pe-head-date');
     if (btn?.tagName === 'SUMMARY') return;
     if (!btn) return;
     const go = btn.dataset.tab || btn.dataset.tabGo;
@@ -2105,14 +2144,21 @@ async function onClick(e) {
         }
         case 'bf-begin': {
             pushUndo(st, '开始回溯推演');
-            bfForm = { mode: $('#pe-bf-mode').value, by: $('#pe-bf-by').value, size: Math.max(1, +$('#pe-bf-size').value || 100) };
-            const segs = planSegments(st, bfForm.by, bfForm.size);
+            const fromIn = $('#pe-bf-from').value.trim(), toIn = $('#pe-bf-to').value.trim();
+            bfForm = { mode: $('#pe-bf-mode').value, by: $('#pe-bf-by').value, size: Math.max(1, +$('#pe-bf-size').value || 100), from: fromIn, to: toIn };
+            const bfFrom = fromIn ? normalizeISO(fromIn) : null, bfTo = toIn ? normalizeISO(toIn) : null;
+            if ((fromIn && !bfFrom) || (toIn && !bfTo)) return toast('warning', '日期写成 YYYY-MM-DD');
+            if (bfTo && cmp(bfTo, st.currentDate) > 0) return toast('warning', `“到”不能晚于当前故事日期 ${st.currentDate}`);
+            if (bfFrom && cmp(bfFrom, bfTo || st.currentDate) >= 0) return toast('warning', '“从”要早于“到”');
+            const segs = planSegments(st, bfForm.by, bfForm.size, { from: bfFrom, to: bfTo });
             if (!segs.length) return toast('warning', '没有可以推演的时间段');
             const inf = planSegments.info;
             const WHY = { 'after-target': '晚于当前日期', backward: '比前面的日期早', 'too-far': '一下跳得太远', unconfirmed: '后面几楼没跟上' };
             const note = inf ? [inf.merged ? `有 ${inf.merged} 段楼层里日期没往前走（同一天的戏），并进了前一段` : '', inf.rejected.length ? `忽略了 ${inf.rejected.length} 处顺口提到的日期，例如：${inf.rejected.slice(0, 4).map(x => `第 ${x.i + 1} 楼 ${x.raw}（${WHY[x.why] || x.why}）`).join('；')}` : ''].filter(Boolean).join('\n') : '';
-            if (!confirm(`将分 ${segs.length} 段，从 ${st.works.map(w => w.pubDate).filter(Boolean).sort()[0]} 推到 ${st.currentDate}。${note ? '\n' + note + '\n' : ''}之前推演出但未入账的内容会清掉重来。开始？`)) break;
-            const b = backfillBegin(st, s, getEra(), { mode: bfForm.mode });
+            const pub0 = st.works.map(w => w.pubDate).filter(Boolean).sort()[0];
+            const startD = bfFrom && cmp(bfFrom, pub0) > 0 ? bfFrom : pub0, endD = bfTo || st.currentDate;
+            if (!confirm(`将分 ${segs.length} 段，从 ${startD} 推到 ${endD}。${note ? '\n' + note + '\n' : ''}${startD !== pub0 ? `${startD} 以前推出来的阅读、印象原样保留；这天以后推演出但未入账的内容清掉重来。` : '之前推演出但未入账的内容会清掉重来。'}${endD !== st.currentDate ? `\n推到 ${endD} 为止；之后到 ${st.currentDate} 的日子，完成后照常推进。` : ''}\n开始？`)) break;
+            const b = backfillBegin(st, s, getEra(), { mode: bfForm.mode, from: bfFrom, to: bfTo });
             st.backfillRun.segments = segs;
             logLine(st, `开始分段回溯（${bfForm.mode === 'hidden' ? '只补看不见的部分' : '全部'}，${segs.length} 段）：人物 ${b.persons} 位、作品 ${b.works} 部`);
             commit(`已开始：共 ${segs.length} 段。点“推演下一段”逐段推进`);
@@ -2127,6 +2173,18 @@ async function onClick(e) {
         case 'sg-accept': case 'sg-reject': case 'sg-suggest': await suggestAction(act, st, s, btn); break;
         case 'oc-run': case 'oc-accept': case 'oc-reject': await outletCheckAction(act, st, s, btn); break;
         case 'why-toggle': whyOpen = !whyOpen; refresh(); break;
+        case 'goto-date': {
+            tab = 'overview'; refresh();
+            const d = [...document.querySelectorAll('#pe-body > details.pe-fold')].find(x => x.querySelector('summary')?.textContent.includes('手动调整日期'));
+            if (d) { d.open = true; d.scrollIntoView({ block: 'start' }); document.getElementById('pe-date')?.focus(); }
+            break;
+        }
+        case 'jump': {
+            const el = document.querySelector(`#pe-body [data-jumpi="${btn.dataset.i}"]`);
+            if (el) { if (el.tagName === 'DETAILS') el.open = true; el.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+            break;
+        }
+        case 'jump-top': document.getElementById('pe-body')?.scrollTo({ top: 0, behavior: 'smooth' }); break;
         case 'cp-new': case 'cp-edit': case 'cp-del': case 'cp-save': case 'it-new': case 'it-edit': case 'it-del': case 'it-pres-add': case 'it-pt-add': case 'it-row-del': case 'it-save': ideasAction(act, st, btn); break;
         case 'rs-run': case 'rs-accept': case 'rs-guess': case 'rs-reject': case 'rs-accept-doc': await relSuggestAction(act, st, s, btn); break;
         case 'lore-sync': {
@@ -2154,6 +2212,23 @@ async function onClick(e) {
         case 'bf-all': {
             const run = st.backfillRun;
             if (!run) break;
+            const nd = $('#pe-bf-nextdate')?.value.trim();
+            if (nd && act === 'bf-next') {
+                const iso = normalizeISO(nd), nx = run.segments.find(g => !g.result);
+                if (!iso) return toast('warning', '日期写成 YYYY-MM-DD');
+                if (cmp(iso, st.currentDate) <= 0) return toast('warning', `要晚于已推到的 ${st.currentDate}`);
+                if (cmp(iso, run.target) > 0) return toast('warning', `不能晚于这次回溯的终点 ${run.target}`);
+                if (nx && iso !== nx.endDate) {
+                    // 自定这一段的终点：之后已经被它盖过的分段去掉；楼层范围并进来
+                    const i = run.segments.indexOf(nx);
+                    const rest = run.segments.slice(i + 1).filter(g => cmp(g.endDate, iso) > 0);
+                    const eaten = run.segments.slice(i + 1).filter(g => cmp(g.endDate, iso) <= 0);
+                    nx.endDate = iso; nx.custom = true;
+                    if (eaten.length && eaten[eaten.length - 1].toMes != null) nx.toMes = eaten[eaten.length - 1].toMes;
+                    run.segments = [...run.segments.slice(0, i + 1), ...rest];
+                    if (!run.segments.length || cmp(run.segments[run.segments.length - 1].endDate, run.target) < 0) run.segments.push({ endDate: run.target, tail: true });
+                }
+            }
             setBusy('回溯推演');
             try {
                 const segs = run.segments;
@@ -2183,7 +2258,7 @@ async function onClick(e) {
         case 'bf-cancel': {
             if (!confirm('放弃这次回溯？已推出的部分会在重新开始时清掉。')) break;
             const run = st.backfillRun;
-            if (run) { st.rumors = run.savedRumors; st.currentDate = run.target; for (const r of st.receptions) delete r.pendingRerun; st.backfillRun = null; }
+            if (run) { st.rumors = run.savedRumors; st.currentDate = run.storyDate || run.target; for (const r of st.receptions) delete r.pendingRerun; st.backfillRun = null; }
             commit('已放弃。可以重新设定分段再开始');
             break;
         }
@@ -2221,10 +2296,24 @@ async function onClick(e) {
         case 'date-set': {
             const d = normalizeISO($('#pe-date').value);
             if (!d) return toast('warning', '日期格式应为 YYYY-MM-DD');
+            if (st.backfillRun) return toast('warning', '回溯推演进行中，先完成或放弃回溯');
+            const old = st.currentDate;
+            if (old && cmp(d, old) < 0) {
+                const n = countAfter(st, d);
+                const total = n.events + n.receptions + n.offscreen;
+                if (total && confirm(`把日期从 ${old} 改回 ${d}。\n\n${d} 以后有推演出来的：${n.events} 条反响（含已入账的）、${n.receptions} 条阅读${n.offscreen ? `、${n.offscreen} 段幕后` : ''}。多半是日期跳错时推出来的（也包括本来就排在以后的，之后推进时会重新排）。\n\n点“确定”一起清掉（印象、追读、传闻也回到 ${d}）；点“取消”只改日期、不清。${n.manualEvents ? `\n\n另有 ${n.manualEvents} 条手动或导入的记录日期在 ${d} 以后，不会动，请到账本里自己看。` : ''}`)) {
+                    pushUndo(st, `改回 ${d}`);
+                    rewindTo(st, d);
+                    syncEraYear(st);
+                    logLine(st, `日期从 ${old} 改回 ${d}，清掉了这以后推演出的 ${n.events} 条反响、${n.receptions} 条阅读`);
+                    commit(`已改回 ${d}`);
+                    break;
+                }
+            }
             st.currentDate = d;
             syncEraYear(st);
             logLine(st, `手动设定日期为 ${d}（未推演）`);
-            commit();
+            commit(st.era?.year && old && yearOf(old) !== yearOf(d) ? `已改为 ${d}；年代档案切到 ${yearOf(d)} 年` : undefined);
             break;
         }
         case 'date-advance': {
@@ -2755,6 +2844,7 @@ function syncEraYear(st) {
 export function doAdvance(st, s, d) {
     if (st.backfillRun) { toast('warning', '回溯推演进行中，先在“概览”完成或放弃回溯，再推进日期'); return null; }
     if (st.currentDate && cmp(d, st.currentDate) < 0) return toast('warning', '日期不能倒退。若需要更正，请用“设为当前（不推演）”');
+    if (st.currentDate && diffDays(d, st.currentDate) > 400 && !confirm(`要从 ${st.currentDate} 一下推到 ${d}，跨了 ${Math.round(diffDays(d, st.currentDate) / 365)} 年多。\n如果这是作品里虚构的年代（比如写未来的小说），不要推进，点“取消”。`)) return null;
     const from = st.currentDate;
     if (st.detectedDate && cmp(st.detectedDate, d) <= 0) st.detectedDate = null;
     const beforeRecs = new Set((st.receptions || []).map(r => r.id));
@@ -2988,7 +3078,7 @@ function offscreenBlock(st) {
 // ———————————— 整理包条目的编辑 ————————————
 const BF_LABEL = { topic: '类别', knownBy: '知情者（JSON）', public: '已公开', publicSince: '公开日期', name: '名字', title: '作品名', aliases: '别名', owner: '真实作者', publicIdentityKnown: '身份已公开', knownBy: '知道作者身份的人', originalName: '原文名', periodicity: '出刊周期', weekday: '出刊星期（0=周日）', monthDays: '出刊日', circle: '读者圈子', tier: '影响力 1–5', politics: '倾向', real: '真实存在', note: '备注', roles: '身份', outlets: '供稿刊物', reads: '常读刊物', interests: '关注', likes: '欣赏', dislikes: '反感', closeness: '与主角私交', knowsIdentity: '知道主角是作者', monthlyCapacity: '每月公开文章上限', columnWeekday: '专栏星期（0=周日）', notes: '备注', relations: '熟人关系（JSON）', stances: '思想立场（JSON）', stylePrefs: '文体偏好（JSON）', penname: '署名', form: '形式', outlet: '刊物', pubDate: '发表日期', endDate: '连载结束日', datePrecision: '日期精度', themes: '题材', summary: '概要', versionOf: '另一版本的作品名', shelf: '长期流通（yes/no/空）', shelfUntil: '流通到', claims: '主张（JSON）', date: '日期', layer: '类型', person: '人物', work: '作品', polarity: '褒贬', count: '数量', evidence: '依据', read: '读到什么程度', text: '内容', strength: '热度 0–1', mode: '类型', belief: '看法', since: '起始日期', kind: '来源' };
 Object.assign(BF_LABEL, { order: '写作顺序', mentions: '顺带提到的构想', stage: '进度', since: '第一次提起', premise: '设定与情节', question: '核心问题', forms: '考虑过的形式', project: '属于哪个构想', time: '时间', place: '地点', ref: '出处', present: '在场的人', points: '各人观点（JSON：by / kind / text / adopted）' });
-const BF_SKIP = new Set(['rolesGiven', 'precGiven']);
+const BF_SKIP = new Set(['rolesGiven', 'precGiven', 'stageGiven', 'storyDates', 'storyDateWild']);
 const BF_LONG = new Set(['summary', 'notes', 'note', 'text', 'evidence']);
 const BF_ENUM = {
     periodicity: () => ({ '': '（未知）', ...PERIODICITY }), circle: () => ({ '': '（未知）', ...CIRCLES }), form: () => ({ '': '（未知）', ...FORMS }),
@@ -3492,7 +3582,7 @@ function factsBlock(st) {
         <div><span class="pe-chip pe-chip-layer">${h(f.topic || '其他')}</span>${f.workId ? ` ${bt(byId(st.works, f.workId)?.title || '')}` : ''} ${h(f.text)}${f.secret === 'strict' ? ' <span class="pe-chip">绝不外传</span>' : ''}</div>
         <div class="pe-muted">知情者：${f.public ? `公开${f.publicSince ? '（' + h(f.publicSince) + ' 起）' : ''}` : (f.knownBy || []).length ? f.knownBy.map(k => `${personTag(byId(st.persons, k.personId), '?')}<small>${k.since ? ' ' + h(k.since) : ''} ${h(FACT_VIA[k.via] || '')}${k.believes === false ? ' · 不太信' : ''}</small>`).join('、') : '只有主角自己'}</div></div>
         <div class="pe-card-actions pe-card-actions-row"><button data-act="fact-edit" data-id="${f.id}">编辑</button><button data-act="fact-del" data-id="${f.id}">删除</button></div></div>`;
-    return `<details class="pe-fold" ${list.length || ed ? 'open' : ''}><summary>主角的私人信息与知情者 <span class="pe-muted">${list.length} 条</span></summary>
+    return `<details class="pe-fold" ${ed ? 'open data-force' : ''}><summary>主角的私人信息与知情者 <span class="pe-muted">${list.length} 条</span></summary>
       <div class="pe-muted">身世、国籍、母语、成长经历、某部作品的创作意图……只给这里登记的知情者。模拟器知道的，不等于角色知道：没登记的人生成看法时不会知道，也不会被要求“猜中”。</div>
       ${ed && !list.some(x => x.id === ed.id) ? factEditor(st, ed) : ''}
       ${list.map(card).join('')}
@@ -3605,7 +3695,7 @@ function projectEditor(st, p) {
         <div class="pe-field pe-wide"><label>想探讨的核心问题</label><textarea class="text_pole" data-f="question" rows="2">${h(p.question || '')}</textarea></div>
         <div class="pe-field pe-wide"><label>写作顺序 / 排期</label><input type="text" class="text_pole" data-f="order" value="${h(p.order || '')}" placeholder="如：等《共和国的门》写完再写"></div>
         <div class="pe-field pe-wide"><label>考虑过的形式</label><input type="text" class="text_pole" data-f="forms" value="${h(p.forms || '')}" placeholder="如：2100 年医生手记 / 2030 年书信体"></div>
-        <div class="pe-field"><label>写成后对应的作品</label><select class="text_pole" data-f="workId"><option value="">（还没写成）</option>${st.works.map(w => `<option value="${w.id}" ${w.id === p.workId ? 'selected' : ''}>${h(w.title)}</option>`).join('')}</select></div>
+        <div class="pe-field"><label>投稿 / 发表后对应的作品</label><select class="text_pole" data-f="workId"><option value="">（还没写成）</option>${st.works.map(w => `<option value="${w.id}" ${w.id === p.workId ? 'selected' : ''}>${h(w.title)}</option>`).join('')}</select></div>
         <div class="pe-field pe-wide"><label>备注</label><textarea class="text_pole" data-f="notes" rows="2">${h(p.notes || '')}</textarea></div>
       </div>
       <div class="pe-actions"><div class="pe-actions-extra"></div><button data-act="cancel-edit">取消</button><button class="pe-primary" data-act="cp-save">保存</button></div></div>`;
@@ -3639,6 +3729,7 @@ function talkCard(st, t, ed) {
       ${(t.points || []).length ? `<ul class="pe-it-points">${t.points.map(p => `<li><b>${p.by === ME ? '主角' : h(byId(st.persons, p.by)?.name || '?')}</b> <span class="pe-chip">${h(POINT_KINDS[p.kind] || '')}</span> ${h(p.text)}${p.by !== ME ? ` <span class="pe-chip ${p.adopted === 'pending' ? '' : 'pe-chip-layer'}">${h(ADOPT[p.adopted] || '未定')}</span>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
 }
 function ideasBlock(st) {
+    syncStages(st);
     const ps = st.projects || [], ts = st.ideaTalks || [];
     const ed = ['project', 'talk'].includes(editing?.kind) ? editing : null;
     const newProj = ed?.kind === 'project' && !ps.some(x => x.id === ed.id) ? projectEditor(st, ed.draft) : '';
@@ -3661,7 +3752,7 @@ function ideasBlock(st) {
           <div class="pe-it-list">${mine.map(t => talkCard(st, t, ed)).join('')}${newTalk}</div>
           <div class="pe-actions"><div class="pe-actions-extra"></div><button data-act="it-new" data-project="${p.id}">＋ 记一次讨论</button></div></div>`;
     };
-    return `<details class="pe-fold" ${ps.length || ed ? 'open' : ''}><summary>创作构想与灵感讨论 <span class="pe-muted">${ps.length} 个构想 · ${ts.length} 次讨论</span></summary>
+    return `<details class="pe-fold" ${ed ? 'open data-force' : ''}><summary>创作构想与灵感讨论 <span class="pe-muted">${ps.length} 个构想 · ${ts.length} 次讨论</span></summary>
       <div class="pe-muted">还没写出来的东西：跟谁聊过、谁提了什么、采纳没有。只有在场的人知道；不算作品，不进阅读、反响和名声。等它写成发表、在这里关联上作品后，参与过讨论的人读到时会把这当背景——不保证评价更好，也可能因为“和当初聊的不一样”更挑剔。</div>
       ${newProj}${ps.map(card).join('')}
       <div class="pe-actions"><div class="pe-actions-extra"></div><button data-act="cp-new">＋ 新增构想</button></div></details>`;
@@ -3685,7 +3776,7 @@ function ideasAction(act, st, btn) {
             let p = (st.projects || []).find(x => x.id === editing.id);
             if (!p) { p = editing.draft; st.projects = [...(st.projects || []), p]; }
             Object.assign(p, normProject({ ...p, title: g('title').trim(), stage: g('stage'), pennameId: g('pennameId'), penNote: g('penNote').trim(), since: normalizeISO(g('since')) || '', themes: g('themes'), premise: g('premise').trim(), question: g('question').trim(), forms: g('forms').trim(), order: g('order').trim(), workId: g('workId'), notes: g('notes').trim() }));
-            if (p.workId && p.stage !== 'published') p.stage = 'published';
+            if (p.workId && !['submitted', 'published'].includes(p.stage)) p.stage = stageFromWork(byId(st.works, p.workId), st.currentDate);
             editing = null; commit('已保存'); return;
         }
         case 'it-new': { const t = blankTalk(btn.dataset.project); t.date = st.currentDate || ''; editing = { kind: 'talk', id: t.id, draft: t }; refresh(); return; }

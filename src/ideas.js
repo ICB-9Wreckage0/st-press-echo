@@ -5,7 +5,18 @@
 import { cmp } from './date.js';
 import { uid } from './util.js';
 
-export const PROJECT_STAGES = { idea: '刚有念头', planning: '构思中', drafting: '动笔了', paused: '搁置', abandoned: '放弃', published: '已成作品' };
+export const PROJECT_STAGES = { idea: '刚有念头', planning: '构思中', drafting: '动笔了', submitted: '已投稿', published: '已发表', paused: '搁置', abandoned: '放弃' };
+/** 关联了作品时，按发表日期判断是“已投稿”还是“已发表” */
+export function stageFromWork(work, today) {
+    if (!work) return null;
+    return work.pubDate && (!today || work.pubDate <= today) ? 'published' : 'submitted';
+}
+const STAGE_NOTE = { idea: '还没写', planning: '还没写', drafting: '正在写', submitted: '已投稿，还没登出', published: '', paused: '搁置了', abandoned: '放弃了' };
+export const stageNote = p => STAGE_NOTE[p.stage] ?? '还没写成';
+/** 已投稿的作品到了发表日，构想自动变成“已发表” */
+export function syncStages(st) {
+    for (const p of st.projects || []) if (p.workId && p.stage === 'submitted') { const w = byId(st.works, p.workId); if (stageFromWork(w, st.currentDate) === 'published') p.stage = 'published'; }
+}
 export const POINT_KINDS = { idea: '构想', suggestion: '建议', question: '提问', objection: '质疑', praise: '赞许', remark: '评论', joke: '调侃', info: '提供资料', promise: '答应帮忙', deed: '做了实事' };
 export const ADOPT = { pending: '未定', adopted: '采纳', partial: '部分采纳', revised: '改过后采纳', rejected: '没采纳', fulfilled: '已兑现', broken: '没兑现' };
 export const ME = '__me';
@@ -76,14 +87,15 @@ export function ideaLines(st, person, date, { workId = null, knowsPen = true } =
 
 /** 世界书人物条目里的一行：此人听主角聊过哪些构想（尚未成书的写清楚“还没写出来”） */
 export function ideaLoreLine(st, person, date) {
+    syncStages(st);
     const ks = ideasKnownBy(st, person.id, date);
     if (!ks.length) return '';
     const bits = ks.map(k => {
         const p = k.project;
         const mine = k.talks.flatMap(t => (t.points || []).filter(x => x.by === person.id && x.text)).slice(0, 3);
         const objs = k.talks.flatMap(t => (t.points || []).filter(x => x.by === person.id && x.kind === 'objection' && x.text));
-        if (!k.talks.length) return `“${p.title || '未命名构想'}”（只听人顺带提起过，不知道具体内容${p.stage === 'published' ? '' : '，还没写成'}）`;
-        return `“${p.title || '未命名构想'}”（${k.talks.map(t => t.date).filter(Boolean).join('、') || '日期不详'}聊过${p.stage === 'published' ? '' : '，还没写成'}${p.order ? '；' + p.order : ''}）${mine.length ? '，他提过：' + mine.map(x => x.text).join('；') : ''}${objs.length ? '；他的保留意见还在' : ''}`;
+        if (!k.talks.length) return `“${p.title || '未命名构想'}”（只听人顺带提起过，不知道具体内容${stageNote(p) ? '；' + stageNote(p) : ''}）`;
+        return `“${p.title || '未命名构想'}”（${k.talks.map(t => t.date).filter(Boolean).join('、') || '日期不详'}聊过${stageNote(p) ? '，' + stageNote(p) : ''}${p.order ? '；' + p.order : ''}）${mine.length ? '，他提过：' + mine.map(x => x.text).join('；') : ''}${objs.length ? '；他的保留意见还在' : ''}`;
     });
     return `他听主角当面聊过的写作构想：${bits.join('；')}。这些只有当时在场的人知道，他不会把没写出来的东西当成已发表的作品，也不会随便转述给不在场的人。`;
 }
