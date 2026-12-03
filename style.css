@@ -868,3 +868,4 @@ span.pe-pol:not(.pe-chip) { font-size: .9em; padding: 0 4px; border: 1px solid; 
 #pe-panel .pe-jump .pe-jump-top { margin-left: auto; }
 #pe-body [data-jumpi] { scroll-margin-top: 96px; }
 #pe-panel #pe-head-date { cursor: pointer; }
+#pe-panel .pe-ver { font-size: .7em; opacity: .55; font-weight: normal; margin-left: 4px; }

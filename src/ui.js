@@ -25,7 +25,8 @@ import { FACT_TOPICS, FACT_VIA, PERC_KIND, PERC_TOPICS, factsKnownBy, perception
 import { perceptionMatrix, latestImage, publicPieces, activeCircles, generatePublicImage, reviewPerceptions, manualPerception, blankSelf, blankAssumed, SELF_MODE, SPREAD, REVIEW_TYPE } from './image.js';
 import { workTimeline, timelineSvg, networkData, visibleNetwork, layoutNetwork, networkSvg, paperHtml, paperDates, PAPER_CSS, outletOriginal, frDate, paperMissingFr, paperItems } from './views.js';
 import { syncLore, lorePersons } from './lore.js';
-import { pushUndo, popUndo, lastUndo } from './undo.js';
+import { pushUndo, popUndo, lastUndo, pushUndoSnapshot } from './undo.js';
+import { VERSION } from './version.js';
 import { rebaseSnapshots } from './rollback.js';
 import { srcOf, srcLen, loadSources, sourcesReady, withSources } from './sources.js';
 import { buildOffscreen, storeOffscreen, OFF_KINDS } from './offscreen.js';
@@ -256,7 +257,7 @@ export function mountUI(appApi) {
     panel.setAttribute('aria-label', '报刊回声');
     panel.innerHTML = `
       <div class="pe-header" title="按住标题栏拖动窗口；双击恢复默认位置">
-        <span class="pe-title">¶ 报刊回声</span>
+        <span class="pe-title">¶ 报刊回声 <small class="pe-ver" title="插件版本。更新后这里没变，说明酒馆还在用旧文件：强制刷新（Ctrl+F5），并检查扩展目录里是不是有两份">v${VERSION}</small></span>
         <span class="pe-datechip" id="pe-head-date" data-act="goto-date" role="button" tabindex="0" title="点这里改日期"></span>
         <span class="pe-busy" id="pe-busy" data-act="con-toggle" title="点开控制台看详细进度"></span>
         <span class="pe-spacer"></span>
@@ -1855,9 +1856,12 @@ function onChange(e) {
                     commit('这是整理包，已放进“导入与整理”的预览，确认后再应用（不会覆盖现有数据）');
                     return;
                 }
-                if (!confirm('导入会覆盖本聊天的报刊回声数据，确定？')) return;
-                replaceState(obj);
-                commit('已导入');
+                const cur = getState();
+                if (!confirm(`导入会用这个存档整个替换本聊天的报刊回声数据${cur?.currentDate ? `（现在是 ${cur.currentDate}，存档是 ${obj.currentDate || '?'}）` : ''}：之后在这里做的批准、导入的整理包都会被存档里的内容盖掉。替换前的数据可以用 ↶ 撤销找回。确定？`)) return;
+                let snap = null; try { snap = cur ? JSON.stringify(cur) : null; } catch { /* 太大就不留还原点 */ }
+                const nst = replaceState(obj);
+                pushUndoSnapshot(nst, '导入存档', snap);
+                commit('已导入。若存档之后你还导入过整理包，需要再导入一次');
             } catch (err) { toast('error', '导入失败：' + err.message); }
         };
         r.readAsText(t.files[0]);
