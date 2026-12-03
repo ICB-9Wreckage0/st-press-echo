@@ -736,4 +736,30 @@ function base(seed = 'reg') {
     E.advanceTo(t, '1890-07-01', SS, null);
     ok('写未来的作品不会把故事日期带过去；日期改回时清掉跳错之后推出来的东西，之后照常推进');
 }
+// 36. 整理包不能把已有作品的首次发表日往后挪（AI 常把合订本、单行本的日期当首发）
+{
+    const t = base('pubguard'); t.currentDate = '1890-11-01';
+    const w = t.works.find(x => x.id === 'aine'); const old = w.pubDate;
+    const nb = B.normalizeBundle({ works: [{ title: w.title, pubDate: '1890-10-26' }] });
+    assert(B.previewBundle(t, nb).warnings.some(x => x.includes('保留较早的')));
+    B.applyBundle(t, nb, {});
+    assert.equal(w.pubDate, old, '不往后挪');
+    B.applyBundle(t, B.normalizeBundle({ works: [{ title: w.title, pubDate: '1890-04-01' }] }), {});
+    assert.equal(w.pubDate, '1890-04-01', '往前更正照收');
+    ok('整理包不会把已有作品的首次发表日往后挪');
+}
+// 37. 推测作者背景：看法提示词里有“不要从专业知识猜具体职业”的规则，并列出他读过的这个署名的全部作品
+{
+    const A = await import('../src/analysis.js');
+    const t = base('bg'); t.currentDate = '1890-09-01';
+    E.advanceTo(t, '1890-09-01', S, null);
+    const r = t.receptions.find(x => ['finished', 'skimmed'].includes(x.read));
+    const other = t.receptions.filter(x => x.personId === r.personId && x.id !== r.id && ['finished', 'skimmed'].includes(x.read));
+    const pen = t.works.find(w => w.id === r.workId).pennameId;
+    const list = A.readListOf(t, r.personId, r.id, pen, '1890-12-31');
+    assert.equal(list.length, other.filter(x => t.works.find(w => w.id === x.workId).pennameId === pen).length);
+    const { BACKGROUND_RULE } = await import('../src/perception.js');
+    assert(BACKGROUND_RULE.includes('不要猜具体职业'));
+    ok('推测作者背景：不从专业知识猜具体职业；列出他读过的这个署名的全部作品');
+}
 console.log('回归测试全部通过');

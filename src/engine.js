@@ -267,7 +267,7 @@ export function columnSlots(outlet, from, to) {
  *   知名度 fame —— 有多少人知道这个署名（书评、论战、书讯、读者来信、转载都会让人知道，批评也一样）；
  *   评价 —— 读过并公开表态的人整体偏肯定还是偏批评（加权平均，不是累加：四篇好评不会直接变成“备受推崇”）。
  */
-export const FAME_LEVELS = [[0.1, '无人知晓'], [0.4, '有人听说'], [1.2, '开始受到关注'], [2.8, '小有名气'], [4.5, '颇有名气'], [Infinity, '声名远播']];
+export const FAME_LEVELS = [[0.1, '无人知晓'], [0.4, '有人听说'], [1.2, '崭露头角'], [2.8, '小有名气'], [4.5, '颇有名气'], [Infinity, '声名远播']];
 export function fameLabel(f) { return FAME_LEVELS.find(([t]) => (f || 0) < t)[1]; }
 /** 评价：w 是表态的总分量，mean 是加权平均褒贬（-1…1） */
 export function esteemLabel(r) {

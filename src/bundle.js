@@ -308,6 +308,18 @@ export function fixStoryDate(state, b) {
     b.storyDate = ok.pop() || b.storyDate;
     return b;
 }
+/**
+ * 已有作品的首次发表日不被整理包往后挪：整理时 AI 常把单行本、合订本、再版或“刊完”的日期当成首发日。
+ * 往后挪一律不收；结束日早于发表日的也不收。往前挪（更正）照收。
+ */
+export function pubDateGuard(ex, w) {
+    if (!w.pubDate || !ex?.pubDate || w.pubDate === ex.pubDate) {
+        if (w.pubDate && (w.endDate || ex?.endDate) && cmp(w.pubDate, w.endDate || ex.endDate) > 0) return { keep: true, why: `《${w.title}》整理包写的发表日 ${w.pubDate} 晚于连载结束日 ${w.endDate || ex.endDate}，不采用` };
+        return { keep: false };
+    }
+    if (cmp(w.pubDate, ex.pubDate) > 0) return { keep: true, why: `《${w.title}》已有首次发表日 ${ex.pubDate}，整理包写 ${w.pubDate}，保留较早的（若是单行本、合订本或再版，请另建一部作品并填“是哪部作品的单行本”）` };
+    return { keep: false };
+}
 function findTalk(state, x) {
     const pr = (state.projects || []).find(y => sameName(y.title, x.project));
     if (!pr) return null;
@@ -381,6 +393,7 @@ export function previewBundle(state, b) {
     for (const d of b.ideaDiscussions || []) for (const n of [...d.present, ...d.points.map(p => p.by)]) if (n && !isMe(n) && !has('persons', n)) miss.add(`灵感讨论里的“${n}”不在人物列表，将自动新建`);
     pv.warnings.push(...miss);
     pv.stale = staleImported(state, b).map(e => `${e.date} ${LAYERS[e.layer]?.label || e.layer} ${state.persons.find(p => p.id === e.personId)?.name || e.personName || ''}${e.workId ? ' 《' + (state.works.find(w => w.id === e.workId)?.title || '') + '》' : ''}${e.count ? ` 约${e.count}` : ''}`);
+    for (const w of b.works || []) { const pd = pubDateGuard(findWork(state, w.title), w); if (pd.keep) pv.warnings.push(pd.why); }
     fixStoryDate(state, b);
     if ((b.storyDateWild || []).length && !storyDateSuspicious(state, b)) pv.warnings.push(`有一段材料认出的日期 ${b.storyDateWild.join('、')} 比现在晚了一年多，像是作品里虚构的年代，已忽略`);
     if (storyDateSuspicious(state, b)) pv.warnings.push(`整理包的故事日期 ${b.storyDate} 比现在（${state.currentDate || '最晚的作品发表日'}）晚了一年多，像是作品里虚构的年代，不会采用；真要跳过去，请在概览“手动调整日期”里改`);
@@ -502,6 +515,8 @@ export function applyBundle(state, b, { kinds = null, dateMode = 'set', settings
                 themes: w.themes, summary: w.summary, pennameId: pen?.id || '', datePrecision: w.datePrecision, dateFrom: w.dateFrom, shelf: w.shelf, shelfUntil: w.shelfUntil,
             };
             if (!ex) { ex = { ...blankWork(), title: w.title, pennameId: state.pennames[0]?.id || '' }; state.works.push(ex); }
+            const pd = pubDateGuard(ex, w);
+            if (pd.keep) { data.pubDate = ex.pubDate; report.skipped.push(pd.why); }
             fill(ex, data, sync);
             if (w.precGiven) ex.datePrecision = w.datePrecision; // 写明 day 也要生效（空值不会被 fill 覆盖）
             if (w.claims?.length || sync) ex.claims = sync ? [...(w.claims || [])] : mergeKeyed(ex.claims, w.claims, KEYED.claims);

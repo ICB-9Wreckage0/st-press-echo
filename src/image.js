@@ -5,7 +5,7 @@ import { cmp } from './date.js';
 import { uid, extractJSON, truncate } from './util.js';
 import { callLLM } from './llm.js';
 import { byId, LAYERS, CIRCLES, repLabel, nextRollQ } from './engine.js';
-import { PERC_TOPICS, PERC_KIND, FACT_VIA, factsKnownBy, overlapText, claimsVisible } from './perception.js';
+import { PERC_TOPICS, PERC_KIND, FACT_VIA, factsKnownBy, overlapText, claimsVisible, BACKGROUND_RULE } from './perception.js';
 import { eraBrief } from './era.js';
 
 export const SELF_MODE = { self: '主角自认', claim: '对外说法' };
@@ -146,6 +146,7 @@ ${eraBrief(era, 400)}
 2. 公众印象是这个圈子里流传的说法，可以片面、可以互相矛盾、可以和作者本人的自我认识不一致；不要替作者辩护，也不要比材料更激烈。
 3. 每条都要在 basis 里写出依据的材料编号。材料只有一两篇时，spread 不能是 wide。材料太少就少写，0 条也可以。
 4. 传闻只能算“有人这么说”或“个别说法”。
+4b. ${BACKGROUND_RULE.replace('他读过的这个署名的全部作品', '这个圈子见过的这个署名的全部作品').replace(/他更可能/g, '圈子里更可能').replace('他读过的作品', '见过的作品')}
 5. 只输出 JSON：
 ${IMAGE_SCHEMA}`;
     const user = `【作者】署名“${pen?.name || '?'}”（这个圈子${pen?.publicIdentityKnown ? '知道' : '不知道'}署名背后是谁）

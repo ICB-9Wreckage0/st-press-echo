@@ -4,7 +4,7 @@
 
 import { callLLM } from './llm.js';
 import { srcOf, loadSources } from './sources.js';
-import { factLines, perceptionsOf, storePerceptions, claimsVisible, PERC_TOPICS, PERC_KIND } from './perception.js';
+import { factLines, perceptionsOf, storePerceptions, claimsVisible, PERC_TOPICS, PERC_KIND, BACKGROUND_RULE } from './perception.js';
 import { extractJSON, truncate, textLangOf, langRule } from './util.js';
 import { ideaLines } from './ideas.js';
 import { byId, workTags, READ_STATES, STRENGTH, FORMS, SIDES, STANCE_STRENGTH, TOLERANCE, normSide, normStrength, stanceMatch, stanceText, READ_DONE } from './engine.js';
@@ -72,6 +72,16 @@ function dimText(d) {
     return Object.entries(DIM).filter(([k]) => d[k] != null && d[k] !== '').map(([k, v]) => `${v}${d[k] > 0 ? '+' : ''}${d[k]}`).join(' ');
 }
 /** 此人在 beforeDate 之前已经形成的看法（不读“未来的记忆”：比这次阅读晚形成的看法一律不给） */
+/** 此人在这之前读过的这个署名的全部作品（不论有没有生成过看法），给推测作者背景用 */
+export function readListOf(state, personId, exceptId, pennameId, beforeDate = null) {
+    const LV = { finished: '读完', skimmed: '读了一部分', unknown: '读过' };
+    return (state.receptions || [])
+        .filter(r => r.personId === personId && r.id !== exceptId && LV[r.read] && (!beforeDate || (r.readDate && r.readDate < beforeDate)))
+        .map(r => ({ r, w: byId(state.works, r.workId) }))
+        .filter(x => x.w && (!pennameId || x.w.pennameId === pennameId))
+        .sort((a, b) => String(a.r.readDate || '').localeCompare(String(b.r.readDate || '')))
+        .map(({ r, w }) => `《${w.title}》（${r.readDate || ''}，${LV[r.read]}）${(w.themes || []).length ? '：' + w.themes.slice(0, 4).join('、') : ''}`);
+}
 export function historyOf(state, personId, exceptId, pennameId, beforeDate = null) {
     return (state.receptions || [])
         .filter(r => r.personId === personId && r.id !== exceptId && r.opinion?.summary && (!pennameId || byId(state.works, r.workId)?.pennameId === pennameId)
@@ -246,6 +256,7 @@ ${eraBrief(era, 600)}
 文体清单：
 ${STYLE_CHECKLIST.map(([a, b, c]) => `- ${a}：${b}（${c}）`).join('\n')}
 5f. beliefsAboutAuthor：只写他根据【作品本身】和【他确实知道的作者情况】能形成的判断，0–4 条。只凭作品推出来的一律是 inference（推测），不得写成 fact；作者私人情况（身世、国籍、母语、成长地、写作动机）他不知道的，不得出现，也不得当作猜中了的事实。他可能误判（misread），也可能同时持有互相矛盾的判断。知道作者的意图，不等于认可作者的做法。来自作者公开说法或亲口告诉他的，标 self_report；他也可以不信作者的自述。
+5g. ${BACKGROUND_RULE}
 5c. 如果他以前读过这位作者的作品，必须对照下面列出的旧看法：保留仍然成立的判断（包括矛盾的判断），只在这部作品确实提供了理由时才修正，并在 changeFromBefore 里写明修正了哪一条。不要编造“作者越来越成熟”之类没有依据的成长线，也不要让他变得无条件欣赏作者。
 6. 只输出 JSON：
 ${OPINION_SCHEMA}`;
@@ -261,7 +272,7 @@ ${sl.length ? '议题立场：\n' + sl.map(x => '  - ' + x).join('\n') : '议题
 ${pl.length ? '文体偏好（倾向，需原文触发）：\n' + pl.map(x => '  - ' + x).join('\n') : '文体偏好：未登记'}
 备注：${person.notes || '—'}
 ${hist.length ? '此人以前读这个署名的作品时的看法（按时间先后）：\n' + hist.join('\n') : '此人以前没有读过这个署名的作品（或没有生成过看法）。'}
-【他对作者知道些什么】${knows ? `他知道署名“${pen?.name || ''}”就是${owner}。` : `他不知道署名“${pen?.name || ''}”背后是谁。`}
+${(() => { const rl = readListOf(state, person.id, rec.id, work.pennameId, rec.readDate); return rl.length ? `此人此前读过的这个署名的全部作品（包括没留下看法的）：${rl.join('；')}\n` : ''; })()}【他对作者知道些什么】${knows ? `他知道署名“${pen?.name || ''}”就是${owner}。` : `他不知道署名“${pen?.name || ''}”背后是谁。`}
 ${facts.join('\n')}
 ${claims.length ? `作者以署名“${pen?.name || ''}”公开说过（他可能读到过，可以相信也可以不信）：\n${claims.map(c => `  - ${c.since ? c.since + ' ' : ''}${c.text}`).join('\n')}` : ''}
 ${priorBeliefs.length ? '他此前对作者形成的认知（可以保留、修正或与新判断并存）：\n' + priorBeliefs.map(b => `  - ${b.formedAt} [${b.topic}] ${b.belief}（${PERC_KIND[b.kind] || b.kind}）`).join('\n') : ''}
